@@ -251,8 +251,16 @@ def get_month_score(
         ),
         drift_alerts=[VendorDriftAlertSchema(**asdict(d)) for d in drifts[:8]],
         ml_metrics={
+            "model_version": ml_model.metrics.model_version if ml_model else "calibrated_v2",
             "training_samples": ml_model.metrics.training_samples if ml_model else 0,
             "train_brier": ml_model.metrics.train_brier if ml_model else 0.0,
+            "val_samples": ml_model.metrics.val_samples if ml_model else 0,
+            "val_brier": ml_model.metrics.val_brier if ml_model else 0.0,
+            "val_logloss": ml_model.metrics.val_logloss if ml_model else 0.0,
+            "val_auc": ml_model.metrics.val_auc if ml_model else 0.0,
+            "val_ece": ml_model.metrics.val_ece if ml_model else 0.0,
+            "ensemble_weights": ml_model.metrics.ensemble_weights if ml_model else {},
+            "platt_calibrated": ml_model.metrics.platt_calibrated if ml_model else False,
             "feature_importances": ml_model.metrics.feature_importances if ml_model else [],
         },
     )

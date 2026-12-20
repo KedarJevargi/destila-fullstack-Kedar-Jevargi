@@ -337,6 +337,10 @@ class BacktestResponse(BaseModel):
     v1_order_mae_pct: float
     v2_order_mae_pct: float
     v3_order_mae_pct: float
+    v1_order_rmse_units: float = 0.0
+    v2_order_rmse_units: float = 0.0
+    v3_order_rmse_units: float = 0.0
+    po_metrics: dict = Field(default_factory=dict)
     ml_metrics: dict
     spillover_items: list[dict]
     comparisons: list[BacktestOrderComparisonSchema]

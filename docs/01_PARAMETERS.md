@@ -49,21 +49,26 @@ For any `as_of_date = T` and plan month `M` (under either **`within_month`** com
 ### 7. Original Parameter #2 — Cross-Month FIFO Kit Allocation & Joint Coupling (`scorer.py`)
 - **What**:
   - **Cross-Month FIFO**: Allocates reconciled stock and PO capacity chronologically from `min(month, T[:7])` through `month` so orders spanning Dec & Jan (`SO-168`, `SO-170`, `SO-172`, `SO-174`, `SO-176`, `SO-179`) never double-count stock.
-  - **Joint Multi-Blocker Coupling ($\gamma = 0.22$)**: Above the deterministic stock kit floor $q_{\text{stock}} = Q \cdot \min_r \text{cov}^{\text{stock}}_r$, remaining units scale by $m_{\min} \cdot \prod_{r \neq r_{\min}} \max(m_r, 0.05)^{\gamma}$ so having 5 missing parts scores materially lower than missing only 1 part without collapsing unrealistically under independence.
+  - **Joint Multi-Blocker Coupling (`γ = 0.35` for `ml_v4`, `0.22` for legacy `v2`)**: Above the deterministic stock kit floor, remaining units scale by $m_{\min} \cdot \prod_{r \neq r_{\min}} \max(m_r, 0.05)^{\gamma}$. Calibrated strictly on `2026-10-01` → `2026-10` (`48.2%` vs `48.7%` actual) once `v4` eliminated `v2`'s `+13–18pp` PO survivorship bias.
 - **Data used**: `production_plan`, `bom`, `sales_orders`.
 
 ### 8. Original Parameter #3 — Customer Due-Date Deferral Guard (`scorer.py`, `simulator.py`)
 - **What**: Tracks `after_due_date_planned_value` (350 plan lines build after `so.due_date`) and emits an explicit **Deferral Gaming Alert** in What-If whenever deferring a hard build into next month lifts current-month % only by shrinking its denominator.
 - **Data used**: `production_plan`, `sales_orders`.
 
-### 9. ML PO Arrival Survival Ensemble (`ml_lead_time.py` — `v3 ML`, default)
-- **What**: Predicts $P(\text{PO line clears IQC} \le \text{target\_date})$ by blending a regularized `HistGradientBoostingClassifier` (`0.65`) and regularized `LogisticRegression` (`0.35`) with the empirical vendor/lane survival CDF (`v2`), plus per-PO additive feature drivers in the PO inspection drawer.
-- **Zero-Leakage Training**: Replays historical weekly cutoffs `(cur_snap, horizon_days)` strictly satisfying `cur_snap + horizon_days < as_of_date` across 14 features (`horizon_days`, `is_approved`, `age_since_approved`, `age_ratio_to_vendor_med`, `is_import`, `sibling_received_pct`, `self_partial_received_pct`, `has_pending_iqc`, `vendor_med_cycle`, `vendor_open_backlog`, `vendor_rej_rate`, `buyer_med_approval_lag`, `log_qty`, `promised_pre_app`).
-- **UI Toggle**: Switchable anytime between `ML Survival (v3)` and `Empirical Hazard (v2)` via `Model Settings` in the header.
+### 9. Calibrated ML PO Arrival Survival Ensemble (`ml_lead_time.py` + `lead_time.py` — `v4 ML`, default)
+- **What**: Replaces the biased `50/50` empirical `v2` blend with a **30-feature zero-leakage ensemble** combining regularized `HistGradientBoostingClassifier`, regularized `LogisticRegression`, and a **right-censored Kaplan-Meier survival curve** (`estimate_km_prob` in `lead_time.py`).
+- **Key High-Signal Additions (`v3` → `v4`)**:
+  - **Stuck-Short & Rejection State**: `is_rec_short` (physical receipt `>= 90%`, QC-passed `< 90%`, no pending QC — `72` Nov 1 lines cleared at `0.0%`, `v4` predicted `2.0%` vs `v2` `54.3%`), `has_own_rej`, `rej_frac`.
+  - **Receipt Progress & Recency**: `self_rec_pct`, `self_pass_pct`, `iqc_pend_frac`, `has_rec`, `days_since_last_rec`, `n_receipts`, `n_lines_po`.
+  - **Draft Age & Schedule Slack**: `age_since_created` (fixes old unapproved draft POs), `promised_slack_days`, `so_due_slack_days`, `rem_ratio`, `slack_vs_med`.
+  - **Vendor Dynamics**: `vendor_med_cycle_30d`, `vendor_drift_delta`, `vendor_comp_rate`.
+- **Walk-Forward Temporal CV & Recency Weighting**: Trained on a dense 4-day rolling panel (horizons `[5, 10, 14, 21, 30]`, exponential recency half-life `45d`, strictly `outcome_d < as_of_date`). Base-learner weights `(w_hgb, w_lr, w_km)` and `LogisticRegression(C)` are tuned by minimizing **LogLoss** on a leak-free temporal validation slice (`train outcome_d < val_start <= val snap_d`), with bounded Platt scaling applied only when LogLoss drops `> 0.002`.
+- **UI Toggle**: Switchable anytime between `ML Survival (v4)` and `Empirical Hazard (v2)` via `Model Settings` in the header.
 
 ### 10. Correlated Monte Carlo Readiness Bands (`monte_carlo.py`)
 - **What**: Runs `400` deterministic-seed correlated Gaussian-copula simulations (`PO` + `vendor` latents) over BOM kit constraints to compute `P10 / P50 / P90` monthly readiness %, Value-at-Risk `80%` range, and per-order `P(Full Ship)`.
-- **Why**: Multi-part builds experience downside convexity ($E[\min_r X_r] \le \min_r E[X_r]$); on Dec 15 (`2026-12`), deterministic readiness is `44.6%` while correlated `P10/P50/P90` spans `30.4% / 37.7% / 47.2%`.
+- **Why**: Multi-part builds experience downside convexity ($E[\min_r X_r] \le \min_r E[X_r]$); on Dec 15 (`2026-12`), deterministic `ml_v4` readiness is `42.2%` while correlated `P10/P50/P90` spans `32.3% / 39.8% / 47.9%`.
 
 ### 11. Supplier Drift Detector & Multi-Part Kit Bundles (`drift.py`, `chase.py`)
 - **Supplier Drift (`drift.py`)**: Compares each vendor's trailing 30-day cycle time and IQC rejection rate against its prior `< as_of_date` baseline to flag `Slowing` (`>= +3d` / elevated z-score) or `Quality Drift` (`>= +2pp` IQC rejection rise).

@@ -171,7 +171,7 @@ export function TopNav({
                 onClick={() => setSettingsOpen((o) => !o)}
               >
                 <SlidersHorizontal size={13} />
-                Model Settings {useMl ? "(ML v3)" : "(v2)"}
+                Model Settings {useMl ? "(ML v4)" : "(v2)"}
                 {customSettingsCount > 0 && ` · ${customSettingsCount} modified`}
               </button>
 
@@ -191,7 +191,7 @@ export function TopNav({
                         className={`pill-btn ${useMl ? "brand-active" : ""}`}
                         onClick={() => !useMl && onToggleUseMl()}
                       >
-                        ML Survival (v3)
+                        ML Survival (v4)
                       </button>
                       <button
                         type="button"

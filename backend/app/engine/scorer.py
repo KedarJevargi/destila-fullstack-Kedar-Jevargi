@@ -218,7 +218,7 @@ def score_month(
     reconcile_missing_snapshots: bool = True,
     naive_mode: bool = False,
     use_ml: bool = True,
-    gamma: float = 0.22,
+    gamma: float = 0.35,
     overrides: WhatIfOverrides | None = None,
     precomputed_state: PointInTimeState | None = None,
     precomputed_lt: LeadTimeModel | None = None,
@@ -686,7 +686,7 @@ def score_month(
         model_mode=(
             "naive_v1"
             if naive_mode
-            else ("ml_v3" if (ml_model is not None and ml_model.metrics.available) else "calibrated_v2")
+            else ("ml_v4" if (ml_model is not None and ml_model.metrics.available) else "calibrated_v2")
         ),
         snapshot_anchor_date=state.snapshot_anchor_date,
         planned_qty=tot_planned,

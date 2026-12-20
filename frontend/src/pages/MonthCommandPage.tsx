@@ -57,7 +57,7 @@ export function MonthCommandPage({
   const supPct = score.planned_qty > 0 ? (score.expected_supply_qty / score.planned_qty) * 100 : 0;
   const riskPct = score.planned_qty > 0 ? (score.at_risk_qty / score.planned_qty) * 100 : 0;
   const mc = score.monte_carlo;
-  const isMl = score.model_mode === "ml_v3";
+  const isMl = score.model_mode === "ml_v4" || score.model_mode === "ml_v3";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -121,7 +121,7 @@ export function MonthCommandPage({
                 letterSpacing: "0.04em",
               }}
             >
-              {isMl ? "ML Survival (v3)" : "Empirical Hazard (v2)"}
+              {isMl ? "ML Survival (v4)" : "Empirical Hazard (v2)"}
             </span>
           </div>
           <h1>
@@ -242,7 +242,7 @@ export function MonthCommandPage({
           <div className="kpi-sub" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
             <span className="badge badge-neutral">{score.reconcile_missing_snapshots ? "Reconciled" : "Strict"}</span>
             <span className={`badge ${isMl ? "badge-brand" : "badge-neutral"}`}>
-              {isMl ? `ML v3 (${fmtNum(score.ml_metrics?.training_samples || 0)} rows)` : "Empirical v2"}
+              {isMl ? `ML v4 (${fmtNum(score.ml_metrics?.training_samples || 0)} rows)` : "Empirical v2"}
             </span>
           </div>
         </div>

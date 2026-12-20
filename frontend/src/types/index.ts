@@ -436,10 +436,31 @@ export interface BacktestResponse {
   v1_order_mae_pct: number;
   v2_order_mae_pct: number;
   v3_order_mae_pct: number;
+  v1_order_rmse_units: number;
+  v2_order_rmse_units: number;
+  v3_order_rmse_units: number;
+  po_metrics?: {
+    eval_count: number;
+    actual_rate_pct: number;
+    v2_emp: { brier: number; logloss: number; auc: number; ece: number; mean_pred_pct: number; bias_pp: number };
+    km_surv: { brier: number; logloss: number; auc: number; ece: number; mean_pred_pct: number; bias_pp: number };
+    ml_v4: { brier: number; logloss: number; auc: number; ece: number; mean_pred_pct: number; bias_pp: number };
+    reliability_v2: { bin_label: string; count: number; pred_mean_pct: number; actual_pct: number }[];
+    reliability_v4: { bin_label: string; count: number; pred_mean_pct: number; actual_pct: number }[];
+  };
   ml_metrics: {
+    model_version?: string;
     training_samples?: number;
     positive_rate?: number;
     train_brier?: number;
+    val_samples?: number;
+    val_brier?: number;
+    val_logloss?: number;
+    val_auc?: number;
+    val_ece?: number;
+    ensemble_weights?: Record<string, number>;
+    platt_calibrated?: boolean;
+    best_lr_c?: number;
     feature_importances?: { feature: string; label: string; weight_pct: number }[];
   };
   spillover_items: {

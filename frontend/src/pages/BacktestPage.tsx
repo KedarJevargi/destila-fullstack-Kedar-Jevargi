@@ -76,15 +76,15 @@ export function BacktestPage() {
               <div className="card-title">v2 Empirical Calibrated</div>
               <div className="kpi-val num">{fmtPct(data.v2_calibrated_pct)}</div>
               <div className="kpi-sub num">
-                {fmtNum(data.v2_calibrated_pred_qty)}u · MAE: {data.v2_order_mae_units}u ({data.v2_order_mae_pct}pp)
+                {fmtNum(data.v2_calibrated_pred_qty)}u · MAE: {data.v2_order_mae_units}u · RMSE: {data.v2_order_rmse_units}u
               </div>
             </div>
 
             <div className="card" style={{ boxShadow: "0 0 0 2px var(--brand), var(--card)" }}>
-              <div className="card-title">v3 ML Survival (HGB + Logistic)</div>
+              <div className="card-title">v4 ML Calibrated Survival</div>
               <div className="kpi-val num" style={{ color: "var(--brand-h)" }}>{fmtPct(data.v3_ml_pct)}</div>
               <div className="kpi-sub num">
-                {fmtNum(data.v3_ml_pred_qty)}u · MAE: <b>{data.v3_order_mae_units}u</b> ({data.v3_order_mae_pct}pp)
+                {fmtNum(data.v3_ml_pred_qty)}u · MAE: <b>{data.v3_order_mae_units}u</b> · RMSE: <b>{data.v3_order_rmse_units}u</b>
               </div>
             </div>
 
@@ -101,15 +101,129 @@ export function BacktestPage() {
             </div>
           </div>
 
+          {data.po_metrics && data.po_metrics.eval_count > 0 && (
+            <div className="grid g2">
+              <div className="card">
+                <div className="card-title">
+                  Out-of-Sample PO-Line Probability Accuracy ({fmtNum(data.po_metrics.eval_count)} open lines, actual {fmtPct(data.po_metrics.actual_rate_pct)})
+                </div>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Model</th>
+                      <th className="text-right">Mean Pred</th>
+                      <th className="text-right">Bias</th>
+                      <th className="text-right">Brier ↓</th>
+                      <th className="text-right">LogLoss ↓</th>
+                      <th className="text-right">AUC ↑</th>
+                      <th className="text-right">ECE ↓</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[
+                      { label: "v2 Empirical (Legacy)", m: data.po_metrics.v2_emp, hi: false },
+                      { label: "KM Right-Censored", m: data.po_metrics.km_surv, hi: false },
+                      { label: "v4 ML Calibrated", m: data.po_metrics.ml_v4, hi: true },
+                    ].map((row) => (
+                      <tr key={row.label} className={row.hi ? "row-selected" : ""}>
+                        <td style={{ fontWeight: row.hi ? 700 : 500 }}>{row.label}</td>
+                        <td className="text-right num">{fmtPct(row.m.mean_pred_pct)}</td>
+                        <td className="text-right num" style={{ color: Math.abs(row.m.bias_pp) <= 5 ? "var(--ok)" : "var(--danger)" }}>
+                          {row.m.bias_pp >= 0 ? "+" : ""}{row.m.bias_pp.toFixed(1)}pp
+                        </td>
+                        <td className="text-right num" style={{ fontWeight: row.hi ? 700 : 400 }}>{row.m.brier.toFixed(4)}</td>
+                        <td className="text-right num" style={{ fontWeight: row.hi ? 700 : 400 }}>{row.m.logloss.toFixed(4)}</td>
+                        <td className="text-right num" style={{ fontWeight: row.hi ? 700 : 400 }}>{row.m.auc.toFixed(4)}</td>
+                        <td className="text-right num" style={{ fontWeight: row.hi ? 700 : 400 }}>{row.m.ece.toFixed(4)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>
+                  Walk-forward CV weights:{" "}
+                  <span className="mono">
+                    HGB {Math.round((data.ml_metrics?.ensemble_weights?.hgb ?? 0) * 100)}% / LR{" "}
+                    {Math.round((data.ml_metrics?.ensemble_weights?.logreg ?? 0) * 100)}% / KM{" "}
+                    {Math.round((data.ml_metrics?.ensemble_weights?.km ?? 0) * 100)}%
+                  </span>
+                  {data.ml_metrics?.platt_calibrated ? " · Platt calibrated" : " · Identity calibration"}
+                  {data.ml_metrics?.val_samples ? ` · Val rows: ${fmtNum(data.ml_metrics.val_samples)}` : ""}
+                </div>
+              </div>
+
+              <div className="card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <div className="card-title" style={{ margin: 0 }}>
+                    Reliability / Calibration Curve (Predicted vs Actual %)
+                  </div>
+                  <div style={{ display: "flex", gap: 10, fontSize: 11.5, color: "var(--muted)" }}>
+                    <span><span style={{ display: "inline-block", width: 8, height: 8, background: "var(--brand)", borderRadius: 99, marginRight: 4 }} />v4 ML</span>
+                    <span><span style={{ display: "inline-block", width: 8, height: 8, background: "#8c8984", borderRadius: 99, marginRight: 4 }} />v2 Emp</span>
+                  </div>
+                </div>
+                <svg viewBox="0 0 380 220" style={{ width: "100%", height: "auto", background: "var(--s2)", borderRadius: 10 }}>
+                  <line x1={42} y1={18} x2={42} y2={188} stroke="var(--hair)" />
+                  <line x1={42} y1={188} x2={358} y2={188} stroke="var(--hair)" />
+                  <line x1={42} y1={188} x2={358} y2={18} stroke="var(--muted)" strokeDasharray="4 4" strokeWidth={1.2} />
+                  <text x={200} y={208} textAnchor="middle" fontSize="10" fill="var(--muted)">Predicted Arrival Probability (%)</text>
+                  <text x={14} y={104} textAnchor="middle" fontSize="10" fill="var(--muted)" transform="rotate(-90 14 104)">Actual Rate (%)</text>
+                  {data.po_metrics.reliability_v2.length > 1 && (
+                    <polyline
+                      fill="none"
+                      stroke="#8c8984"
+                      strokeWidth={2}
+                      strokeDasharray="3 3"
+                      points={data.po_metrics.reliability_v2
+                        .map((b) => `${42 + (b.pred_mean_pct / 100) * 316},${188 - (b.actual_pct / 100) * 170}`)
+                        .join(" ")}
+                    />
+                  )}
+                  {data.po_metrics.reliability_v4.length > 1 && (
+                    <polyline
+                      fill="none"
+                      stroke="var(--brand)"
+                      strokeWidth={2.5}
+                      points={data.po_metrics.reliability_v4
+                        .map((b) => `${42 + (b.pred_mean_pct / 100) * 316},${188 - (b.actual_pct / 100) * 170}`)
+                        .join(" ")}
+                    />
+                  )}
+                  {data.po_metrics.reliability_v2.map((b) => (
+                    <circle
+                      key={`v2-${b.bin_label}`}
+                      cx={42 + (b.pred_mean_pct / 100) * 316}
+                      cy={188 - (b.actual_pct / 100) * 170}
+                      r={3.5}
+                      fill="#8c8984"
+                    >
+                      <title>{`v2 ${b.bin_label} (n=${b.count}): Pred ${b.pred_mean_pct}% vs Actual ${b.actual_pct}%`}</title>
+                    </circle>
+                  ))}
+                  {data.po_metrics.reliability_v4.map((b) => (
+                    <circle
+                      key={`v4-${b.bin_label}`}
+                      cx={42 + (b.pred_mean_pct / 100) * 316}
+                      cy={188 - (b.actual_pct / 100) * 170}
+                      r={4.5}
+                      fill="var(--brand)"
+                    >
+                      <title>{`v4 ${b.bin_label} (n=${b.count}): Pred ${b.pred_mean_pct}% vs Actual ${b.actual_pct}%`}</title>
+                    </circle>
+                  ))}
+                </svg>
+              </div>
+            </div>
+          )}
+
           <div className="grid g2">
             <div className="card">
-              <div className="card-title">Calibration Waterfall: Why v2 &amp; v3 ML Beat v1</div>
+              <div className="card-title">Calibration Waterfall: Why v2 &amp; v4 ML Beat v1</div>
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 {[
                   { label: "1. Stock-only floor (no incoming POs)", pct: data.stock_only_pct, color: "#7a9e7a" },
                   { label: "2. v1 Naive (trusted promised_date; missed approval & age hazard)", pct: data.v1_naive_pct, color: "#d49b2a" },
                   { label: "3. v2 Calibrated (empirical vendor/lane CDF + age decay + yield)", pct: data.v2_calibrated_pct, color: "#6e6c68" },
-                  { label: "4. v3 ML Survival (zero-leakage HGB + Logistic PO model)", pct: data.v3_ml_pct, color: "var(--brand)" },
+                  { label: "4. v4 ML Survival (walk-forward HGB + Logistic + KM, 30 signals)", pct: data.v3_ml_pct, color: "var(--brand)" },
                   {
                     label: preset === "nov" ? "5. Actual Built (matched to Nov plan)" : "5. Actual Built so far (Dec 1–14 matched)",
                     pct: preset === "nov" ? data.actual_matched_pct : data.window_actual_matched_pct,
@@ -136,11 +250,13 @@ export function BacktestPage() {
 
             <div className="card">
               <div className="card-title">
-                v3 ML Diagnostics &amp; Feature Importance ({fmtNum(data.ml_metrics?.training_samples || 0)} pre-cutoff rows)
+                v4 ML Diagnostics &amp; Feature Importance ({fmtNum(data.ml_metrics?.training_samples || 0)} pre-cutoff rows)
               </div>
               <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 10 }}>
-                Trained strictly on snapshots closing before <span className="mono">{data.as_of_date}</span> · Brier score:{" "}
-                <b className="mono">{data.ml_metrics?.train_brier ?? "—"}</b>
+                Walk-forward validation (<span className="mono">&lt; {data.as_of_date}</span>) · Val Brier:{" "}
+                <b className="mono">{data.ml_metrics?.val_brier ?? data.ml_metrics?.train_brier ?? "—"}</b> · Val LogLoss:{" "}
+                <b className="mono">{data.ml_metrics?.val_logloss ?? "—"}</b> · Val AUC:{" "}
+                <b className="mono">{data.ml_metrics?.val_auc ?? "—"}</b>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {(data.ml_metrics?.feature_importances || []).slice(0, 7).map((fi) => (
@@ -162,7 +278,7 @@ export function BacktestPage() {
             <div className="card">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
                 <div className="card-title" style={{ margin: 0 }}>
-                  Order-FG Scatter: v3 ML Predicted vs Actual Built (Units)
+                  Order-FG Scatter: v4 ML Predicted vs Actual Built (Units)
                 </div>
                 {hoveredItem && (
                   <span className="badge badge-brand mono">
@@ -175,7 +291,7 @@ export function BacktestPage() {
                 <line x1={42} y1={205} x2={360} y2={205} stroke="var(--hair)" />
                 <line x1={42} y1={205} x2={355} y2={20} stroke="var(--muted)" strokeDasharray="4 4" strokeWidth={1.2} />
                 <text x={200} y={228} textAnchor="middle" fontSize="10" fill="var(--muted)">
-                  v3 ML Predicted Units (max {fmtNum(maxScatterQty, 0)})
+                  v4 ML Predicted Units (max {fmtNum(maxScatterQty, 0)})
                 </text>
                 <text x={14} y={115} textAnchor="middle" fontSize="10" fill="var(--muted)" transform="rotate(-90 14 115)">
                   Actual Built
@@ -198,7 +314,7 @@ export function BacktestPage() {
                       onMouseEnter={() => setHoverIdx(idx)}
                       onMouseLeave={() => setHoverIdx(null)}
                     >
-                      <title>{`${c.so_id} (${c.fg_code}): Planned ${c.planned_qty}u · v3 ML ${c.v3_ml_pred_qty}u · Actual ${c.actual_built_qty}u`}</title>
+                      <title>{`${c.so_id} (${c.fg_code}): Planned ${c.planned_qty}u · v4 ML ${c.v3_ml_pred_qty}u · Actual ${c.actual_built_qty}u`}</title>
                     </circle>
                   );
                 })}
@@ -251,9 +367,9 @@ export function BacktestPage() {
                     <th className="text-right">Stock</th>
                     <th className="text-right">v1</th>
                     <th className="text-right">v2</th>
-                    <th className="text-right">v3 ML</th>
+                    <th className="text-right">v4 ML</th>
                     <th className="text-right">Actual</th>
-                    <th className="text-right">Err (v3)</th>
+                    <th className="text-right">Err (v4)</th>
                     <th>Attribution</th>
                   </tr>
                 </thead>

@@ -51,7 +51,7 @@ def test_ml_model_zero_future_leakage(dataset):
     clear_ml_cache()
     after_res = score_month(mutated, as_of_date="2026-11-01", month="2026-11", use_ml=True)
     assert after_res.expected_buildable_qty == base_res.expected_buildable_qty
-    assert after_res.model_mode == "ml_v3"
+    assert after_res.model_mode == "ml_v4"
 
 
 def test_monte_carlo_ordering_and_drift_and_bundles(dataset):
@@ -79,7 +79,9 @@ def test_new_ml_api_fields_present(client):
     r_m = client.get("/api/score/month", params={"as_of_date": "2026-12-15", "month": "2026-12"})
     assert r_m.status_code == 200
     body = r_m.json()
-    assert body["model_mode"] == "ml_v3"
+    assert body["model_mode"] == "ml_v4"
+    assert body["ml_metrics"]["model_version"] == "ml_v4"
+    assert body["ml_metrics"]["val_samples"] > 0
     assert body["monte_carlo"]["p10_readiness_units_pct"] <= body["monte_carlo"]["p90_readiness_units_pct"]
     assert isinstance(body["drift_alerts"], list)
     assert isinstance(body["top_bundles"], list)
@@ -95,3 +97,26 @@ def test_new_ml_api_fields_present(client):
     bt = r_bt.json()
     assert "v3_ml_pct" in bt
     assert "v3_order_mae_pct" in bt
+    assert "v3_order_rmse_units" in bt
+    assert bt["po_metrics"]["eval_count"] > 400
+    assert len(bt["po_metrics"]["reliability_v4"]) >= 4
+
+
+def test_v4_beats_v2_and_km_out_of_sample(client):
+    bt_nov = client.get("/api/backtest", params={"as_of_date": "2026-11-01", "month": "2026-11"}).json()
+    pm_nov = bt_nov["po_metrics"]
+    assert pm_nov["ml_v4"]["brier"] < pm_nov["km_surv"]["brier"] < pm_nov["v2_emp"]["brier"]
+    assert pm_nov["ml_v4"]["logloss"] < pm_nov["v2_emp"]["logloss"]
+    assert pm_nov["ml_v4"]["auc"] > 0.70
+    assert abs(pm_nov["ml_v4"]["bias_pp"]) <= 5.0
+    assert pm_nov["ml_v4"]["ece"] < 0.08
+    assert bt_nov["v3_order_rmse_units"] < bt_nov["v2_order_rmse_units"]
+
+    bt_dec = client.get(
+        "/api/backtest",
+        params={"as_of_date": "2026-12-01", "month": "2026-12", "actual_cutoff_date": "2026-12-14"},
+    ).json()
+    pm_dec = bt_dec["po_metrics"]
+    assert pm_dec["ml_v4"]["brier"] < 0.165
+    assert pm_dec["ml_v4"]["auc"] > 0.72
+    assert abs(pm_dec["ml_v4"]["bias_pp"]) <= 5.0

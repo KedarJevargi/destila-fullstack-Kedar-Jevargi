@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import calendar
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 
+import numpy as np
+from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
+
 from app.engine.dataset import FactoryDataset
-from app.engine.ml_lead_time import fit_ml_arrival_model
+from app.engine.ml_lead_time import compute_ece, compute_reliability_bins, fit_ml_arrival_model
 from app.engine.scorer import score_month
 
 
@@ -61,6 +65,10 @@ class BacktestReport:
     v1_order_mae_pct: float
     v2_order_mae_pct: float
     v3_order_mae_pct: float
+    v1_order_rmse_units: float
+    v2_order_rmse_units: float
+    v3_order_rmse_units: float
+    po_metrics: dict
     ml_metrics: dict
     spillover_items: list[dict]
     comparisons: list[BacktestOrderComparison]
@@ -87,6 +95,7 @@ def run_backtest(
         horizon="within_month",
         naive_mode=False,
         use_ml=False,
+        gamma=0.22,  # Legacy v2 calibrated baseline
         precomputed_state=res_v1.pit_state,
         precomputed_lt=res_v1.lead_time_model,
     )
@@ -98,6 +107,7 @@ def run_backtest(
         horizon="within_month",
         naive_mode=False,
         use_ml=True,
+        gamma=0.35,  # Oct-validated joint coupling for unbiased v4 ML probabilities
         precomputed_state=res_v2.pit_state,
         precomputed_lt=res_v2.lead_time_model,
         precomputed_ml=ml_model,
@@ -109,6 +119,7 @@ def run_backtest(
         horizon="on_planned_date",
         naive_mode=False,
         use_ml=True,
+        gamma=0.35,
         precomputed_state=res_v2.pit_state,
         precomputed_lt=res_v2.lead_time_model,
         precomputed_ml=ml_model,
@@ -248,6 +259,83 @@ def run_backtest(
     win_act_matched = sum(min(sf_window_plan[k], act_by_sf.get(k, 0.0)) for k in sf_window_plan)
     n_sf = max(1, len(sf_plan))
 
+    rmse_v1 = math.sqrt(sum(e * e for e in mae_v1_list) / n_sf)
+    rmse_v2 = math.sqrt(sum(e * e for e in mae_v2_list) / n_sf)
+    rmse_v3 = math.sqrt(sum(e * e for e in mae_v3_list) / n_sf)
+
+    # Strict out-of-sample PO-line probability evaluation (open lines < as_of_date evaluated <= eff_actual_cutoff)
+    y_po_list: list[int] = []
+    p_v2_list: list[float] = []
+    p_km_list: list[float] = []
+    p_v4_list: list[float] = []
+    lt_eval = res_v2.lead_time_model
+    for ln in ds.po_lines:
+        po = ds.purchase_orders[ln.po_id]
+        if po.created_at[:10] >= as_of_date:
+            continue
+        recs_pre = [r for r in ds.receipts_by_pol.get(ln.po_line_id, []) if r.grn_date < as_of_date]
+        passed_pre = sum(
+            ds.qc_by_receipt[r.receipt_id].qty_passed
+            for r in recs_pre
+            if r.receipt_id in ds.qc_by_receipt and ds.qc_by_receipt[r.receipt_id].checked_at[:10] < as_of_date
+        )
+        if passed_pre >= 0.90 * ln.qty:
+            continue
+        recs_end = [r for r in ds.receipts_by_pol.get(ln.po_line_id, []) if r.grn_date <= eff_actual_cutoff]
+        passed_end = sum(
+            ds.qc_by_receipt[r.receipt_id].qty_passed
+            for r in recs_end
+            if r.receipt_id in ds.qc_by_receipt and ds.qc_by_receipt[r.receipt_id].checked_at[:10] <= eff_actual_cutoff
+        )
+        y_po_list.append(1 if passed_end >= 0.90 * ln.qty else 0)
+        is_app = bool(po.approved_at and po.approved_at[:10] < as_of_date)
+        app_d = po.approved_at[:10] if (is_app and po.approved_at) else None
+        pv2, _ = lt_eval.estimate_open_po_prob(
+            vendor_id=po.vendor_id,
+            is_approved=is_app,
+            created_date=po.created_at[:10],
+            approved_date=app_d,
+            target_date=eff_actual_cutoff,
+            promised_date=ln.promised_date,
+            naive_mode=False,
+        )
+        pkm = lt_eval.estimate_km_prob(
+            vendor_id=po.vendor_id,
+            is_approved=is_app,
+            created_date=po.created_at[:10],
+            approved_date=app_d,
+            target_date=eff_actual_cutoff,
+        )
+        pv4, _ = ml_model.estimate_po_line_prob(ln.po_line_id, eff_actual_cutoff)
+        p_v2_list.append(pv2)
+        p_km_list.append(pkm)
+        p_v4_list.append(pv4)
+
+    def _summarize_po_eval(probs: list[float]) -> dict:
+        if not y_po_list or len(set(y_po_list)) < 2:
+            return {"brier": 0.0, "logloss": 0.0, "auc": 0.0, "ece": 0.0, "mean_pred_pct": 0.0, "bias_pp": 0.0}
+        ya = np.asarray(y_po_list, dtype=int)
+        pa = np.clip(np.asarray(probs, dtype=float), 1e-4, 1.0 - 1e-4)
+        return {
+            "brier": round(float(brier_score_loss(ya, pa)), 4),
+            "logloss": round(float(log_loss(ya, pa)), 4),
+            "auc": round(float(roc_auc_score(ya, pa)), 4),
+            "ece": round(float(compute_ece(ya, pa)), 4),
+            "mean_pred_pct": round(float(np.mean(pa)) * 100.0, 1),
+            "bias_pp": round(float(np.mean(pa) - np.mean(ya)) * 100.0, 1),
+        }
+
+    ya_all = np.asarray(y_po_list, dtype=int)
+    po_metrics = {
+        "eval_count": len(y_po_list),
+        "actual_rate_pct": round(float(np.mean(ya_all)) * 100.0, 1) if len(ya_all) else 0.0,
+        "v2_emp": _summarize_po_eval(p_v2_list),
+        "km_surv": _summarize_po_eval(p_km_list),
+        "ml_v4": _summarize_po_eval(p_v4_list),
+        "reliability_v2": compute_reliability_bins(ya_all, np.asarray(p_v2_list, dtype=float), n_bins=8) if len(ya_all) else [],
+        "reliability_v4": compute_reliability_bins(ya_all, np.asarray(p_v4_list, dtype=float), n_bins=8) if len(ya_all) else [],
+    }
+
     return BacktestReport(
         as_of_date=as_of_date,
         month=month,
@@ -281,10 +369,23 @@ def run_backtest(
         v1_order_mae_pct=round(sum(pmae_v1_list) / n_sf, 1),
         v2_order_mae_pct=round(sum(pmae_v2_list) / n_sf, 1),
         v3_order_mae_pct=round(sum(pmae_v3_list) / n_sf, 1),
+        v1_order_rmse_units=round(rmse_v1, 1),
+        v2_order_rmse_units=round(rmse_v2, 1),
+        v3_order_rmse_units=round(rmse_v3, 1),
+        po_metrics=po_metrics,
         ml_metrics={
+            "model_version": ml_model.metrics.model_version,
             "training_samples": ml_model.metrics.training_samples,
             "positive_rate": ml_model.metrics.positive_rate,
             "train_brier": ml_model.metrics.train_brier,
+            "val_samples": ml_model.metrics.val_samples,
+            "val_brier": ml_model.metrics.val_brier,
+            "val_logloss": ml_model.metrics.val_logloss,
+            "val_auc": ml_model.metrics.val_auc,
+            "val_ece": ml_model.metrics.val_ece,
+            "ensemble_weights": ml_model.metrics.ensemble_weights,
+            "platt_calibrated": ml_model.metrics.platt_calibrated,
+            "best_lr_c": ml_model.metrics.best_lr_c,
             "feature_importances": ml_model.metrics.feature_importances,
         },
         spillover_items=spillover_items,
