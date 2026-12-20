@@ -100,8 +100,12 @@ export function PoSupplierDrawer({ poId, asOfDate, targetDate, onClose }: Props)
                         data.vendor.drift_status === "Improving" ? "badge-ok" : "badge-danger"
                       }`}
                     >
-                      {data.vendor.drift_status}{" "}
-                      {data.vendor.drift_delta_days ? `(${data.vendor.drift_delta_days > 0 ? "+" : ""}${data.vendor.drift_delta_days}d)` : ""}
+                      {data.vendor.drift_status}
+                      {data.vendor.drift_status === "Quality Drift" && data.vendor.drift_rej_delta_pp
+                        ? ` (${data.vendor.drift_rej_delta_pp > 0 ? "+" : ""}${data.vendor.drift_rej_delta_pp.toFixed(2)}pp rej)`
+                        : data.vendor.drift_delta_days
+                          ? ` (${data.vendor.drift_delta_days > 0 ? "+" : ""}${data.vendor.drift_delta_days}d)`
+                          : ""}
                     </span>
                   )}
                 </div>

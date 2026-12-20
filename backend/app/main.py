@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -8,7 +9,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.deps import get_dataset
+from app.api.deps import (
+    get_backtest_result,
+    get_cached_dataset,
+    get_chase_actions,
+    get_chase_bundles,
+    get_dataset,
+    get_monte_carlo,
+    get_score_result,
+    get_vendor_drift,
+)
 from app.api.routes_backtest import router as backtest_router
 from app.api.routes_quality import router as quality_router
 from app.api.routes_score import router as score_router
@@ -20,10 +30,32 @@ from app.engine.dataset import FactoryDataset
 from app.schemas.api import HealthResponse
 
 
+def _warm_caches() -> None:
+    try:
+        ds = get_cached_dataset()
+        default_as_of = settings.default_as_of_date
+        months = sorted({pl.build_date[:7] for pl in ds.plan_lines})
+        # Warm landing page month first so initial UI visit is instant
+        if "2026-12" in months:
+            months.remove("2026-12")
+            months.insert(0, "2026-12")
+        for m in months:
+            res = get_score_result(ds, as_of_date=default_as_of, month=m, use_ml=True)
+            acts = get_chase_actions(ds, res)
+            get_chase_bundles(ds, res, acts)
+            get_monte_carlo(ds, res)
+        get_vendor_drift(ds, default_as_of)
+        get_backtest_result(ds, as_of_date="2026-11-01", month="2026-11")
+    except Exception:
+        # Warm-up is best-effort; endpoints handle errors normally
+        pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Ensure database schema and CSVs are ingested automatically on fresh start
     init_and_ingest(force=False)
+    threading.Thread(target=_warm_caches, daemon=True, name="destila-warmup").start()
     yield
 
 

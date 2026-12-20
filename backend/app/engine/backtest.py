@@ -269,6 +269,7 @@ def run_backtest(
     p_km_list: list[float] = []
     p_v4_list: list[float] = []
     lt_eval = res_v2.lead_time_model
+    eval_open_lines = []
     for ln in ds.po_lines:
         po = ds.purchase_orders[ln.po_id]
         if po.created_at[:10] >= as_of_date:
@@ -281,6 +282,11 @@ def run_backtest(
         )
         if passed_pre >= 0.90 * ln.qty:
             continue
+        eval_open_lines.append((ln, po))
+
+    ml_model.prefetch_po_line_probs([(ln.po_line_id, eff_actual_cutoff) for ln, _ in eval_open_lines])
+
+    for ln, po in eval_open_lines:
         recs_end = [r for r in ds.receipts_by_pol.get(ln.po_line_id, []) if r.grn_date <= eff_actual_cutoff]
         passed_end = sum(
             ds.qc_by_receipt[r.receipt_id].qty_passed

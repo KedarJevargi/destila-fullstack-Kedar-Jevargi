@@ -57,7 +57,7 @@ export function MonthCommandPage({
   const supPct = score.planned_qty > 0 ? (score.expected_supply_qty / score.planned_qty) * 100 : 0;
   const riskPct = score.planned_qty > 0 ? (score.at_risk_qty / score.planned_qty) * 100 : 0;
   const mc = score.monte_carlo;
-  const isMl = score.model_mode === "ml_v4" || score.model_mode === "ml_v3";
+  const isMl = score.model_mode === "ml_v4";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>

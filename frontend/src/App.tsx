@@ -44,9 +44,12 @@ export function App() {
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [monthScore, setMonthScore] = useState<MonthScoreResponse | null>(null);
-  const [trajectory, setTrajectory] = useState<TrajectoryItem[]>([]);
+  const [trajectoryMap, setTrajectoryMap] = useState<Record<string, TrajectoryItem>>({});
+  const [trajectoryCtx, setTrajectoryCtx] = useState<string>("");
   const [scoreLoading, setScoreLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  const ctxKey = `${asOfDate}|${horizon}|${includeCancelled}|${reconcileStock}|${useMl}`;
 
   const [drillDay, setDrillDay] = useState<string | null>(initial.day);
   const [drillOrder, setDrillOrder] = useState<string | null>(initial.so);
@@ -82,7 +85,24 @@ export function App() {
         use_ml: useMl,
       })
       .then((res) => {
-        if (!cancelled) setMonthScore(res);
+        if (!cancelled) {
+          setMonthScore(res);
+          const item: TrajectoryItem = {
+            month: res.month,
+            readiness_units_pct: res.readiness_units_pct,
+            planned_qty: res.planned_qty,
+            expected_buildable_qty: res.expected_buildable_qty,
+            value_at_risk: res.value_at_risk,
+          };
+          setTrajectoryCtx((prevCtx) => {
+            if (prevCtx !== ctxKey) {
+              setTrajectoryMap({ [res.month]: item });
+              return ctxKey;
+            }
+            setTrajectoryMap((prev) => ({ ...prev, [res.month]: item }));
+            return prevCtx;
+          });
+        }
       })
       .catch((e: Error) => {
         if (!cancelled) setError(e.message);
@@ -93,14 +113,16 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [asOfDate, month, horizon, includeCancelled, reconcileStock, useMl]);
+  }, [asOfDate, month, horizon, includeCancelled, reconcileStock, useMl, ctxKey]);
 
   useEffect(() => {
     const months = health?.available_months || [];
-    if (months.length === 0) return;
+    if (months.length === 0 || activeTab !== "command") return;
+    const otherMonths = months.filter((m) => m !== month && !(trajectoryCtx === ctxKey && trajectoryMap[m]));
+    if (otherMonths.length === 0) return;
     let cancelled = false;
     Promise.all(
-      months.map((m) =>
+      otherMonths.map((m) =>
         api
           .monthScore({
             as_of_date: asOfDate,
@@ -120,7 +142,14 @@ export function App() {
       )
     )
       .then((rows) => {
-        if (!cancelled) setTrajectory(rows);
+        if (!cancelled) {
+          setTrajectoryCtx(ctxKey);
+          setTrajectoryMap((prev) => {
+            const next = trajectoryCtx === ctxKey ? { ...prev } : {};
+            for (const row of rows) next[row.month] = row;
+            return next;
+          });
+        }
       })
       .catch(() => {
         // Trajectory strip is supplementary; main error is handled by monthScore
@@ -128,7 +157,12 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [health, asOfDate, horizon, includeCancelled, reconcileStock, useMl]);
+  }, [health, activeTab, asOfDate, month, horizon, includeCancelled, reconcileStock, useMl, ctxKey, trajectoryCtx, trajectoryMap]);
+
+  const trajectory: TrajectoryItem[] =
+    trajectoryCtx === ctxKey
+      ? (health?.available_months || []).map((m) => trajectoryMap[m]).filter((x): x is TrajectoryItem => Boolean(x))
+      : [];
 
   const handleDrillDay = useCallback((buildDate: string) => {
     setDrillDay(buildDate);

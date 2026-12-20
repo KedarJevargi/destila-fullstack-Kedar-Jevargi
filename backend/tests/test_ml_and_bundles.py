@@ -89,8 +89,9 @@ def test_new_ml_api_fields_present(client):
     r_po = client.get("/api/score/po/PO-4804", params={"as_of_date": "2026-12-15"})
     assert r_po.status_code == 200
     po = r_po.json()
-    assert "ml_arrival_prob_pct" in po["lines"][0]
-    assert "ml_drivers" in po["lines"][0]
+    assert po["lines"][0]["ml_arrival_prob_pct"] == 100.0
+    assert po["lines"][0]["ml_drivers"] == []
+    assert "drift_rej_delta_pp" in po["vendor"]
 
     r_bt = client.get("/api/backtest", params={"as_of_date": "2026-11-01", "month": "2026-11"})
     assert r_bt.status_code == 200
@@ -100,6 +101,30 @@ def test_new_ml_api_fields_present(client):
     assert "v3_order_rmse_units" in bt
     assert bt["po_metrics"]["eval_count"] > 400
     assert len(bt["po_metrics"]["reliability_v4"]) >= 4
+
+
+def test_ml_single_flight_and_deps_cache_v4(dataset):
+    from concurrent.futures import ThreadPoolExecutor
+
+    clear_ml_cache()
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        models = list(ex.map(lambda _: fit_ml_arrival_model(dataset, "2026-11-01"), range(4)))
+    assert all(m is models[0] for m in models)
+
+    from app.api.deps import get_cached_dataset, get_monte_carlo, get_score_result
+
+    cds = get_cached_dataset()
+    r_v4 = get_score_result(cds, as_of_date="2026-12-15", month="2026-12", use_ml=True)
+    r_v2 = get_score_result(cds, as_of_date="2026-12-15", month="2026-12", use_ml=False)
+    assert r_v4.model_mode == "ml_v4"
+    assert r_v2.model_mode == "calibrated_v2"
+    mc_v4 = get_monte_carlo(cds, r_v4)
+    mc_v2 = get_monte_carlo(cds, r_v2)
+    assert mc_v4 is not mc_v2
+    assert (mc_v4.p50_readiness_units_pct, mc_v4.p10_readiness_units_pct) != (
+        mc_v2.p50_readiness_units_pct,
+        mc_v2.p10_readiness_units_pct,
+    )
 
 
 def test_v4_beats_v2_and_km_out_of_sample(client):

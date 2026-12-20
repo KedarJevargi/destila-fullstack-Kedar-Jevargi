@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -427,6 +428,37 @@ class MLPOArrivalModel:
         self.platt_a = platt_a
         self.platt_b = platt_b
         self._cache: dict[tuple[str, str], tuple[float, str]] = {}
+        self._pred_lock = threading.Lock()
+        if logreg is not None:
+            sc = logreg.named_steps["sc"]
+            clf = logreg.named_steps["clf"]
+            self._lr_mean = np.asarray(sc.mean_, dtype=float)
+            self._lr_scale = np.where(np.asarray(sc.scale_, dtype=float) > 0, np.asarray(sc.scale_, dtype=float), 1.0)
+            self._lr_coef = np.asarray(clf.coef_[0], dtype=float)
+            self._lr_intercept = float(clf.intercept_[0])
+        else:
+            self._lr_mean = None
+            self._lr_scale = None
+            self._lr_coef = None
+            self._lr_intercept = 0.0
+
+    def _combine_batch(self, p_hgb: np.ndarray, p_lr: np.ndarray, p_km: np.ndarray) -> np.ndarray:
+        p_raw = np.clip(self.w_hgb * p_hgb + self.w_lr * p_lr + self.w_km * p_km, 0.02, 0.98)
+        if abs(self.platt_a - 1.0) > 1e-4 or abs(self.platt_b) > 1e-4:
+            z = self.platt_a * np.log(p_raw / (1.0 - p_raw)) + self.platt_b
+            p_raw = _sigmoid(z)
+        return np.clip(p_raw, 0.02, 0.97)
+
+    def _predict_batch(self, X: np.ndarray, p_km_arr: np.ndarray) -> np.ndarray:
+        if not self.metrics.available or self.hgb is None or self._lr_coef is None:
+            return p_km_arr
+        p_hgb = self.hgb.predict_proba(X)[:, 1] if self.w_hgb > 0 else np.zeros(len(X), dtype=float)
+        if self.w_lr > 0 and self._lr_mean is not None and self._lr_scale is not None:
+            z_lr = ((X - self._lr_mean) / self._lr_scale) @ self._lr_coef + self._lr_intercept
+            p_lr = _sigmoid(z_lr)
+        else:
+            p_lr = np.zeros(len(X), dtype=float)
+        return self._combine_batch(p_hgb, p_lr, p_km_arr)
 
     def _combine(self, p_hgb: float, p_lr: float, p_km: float) -> float:
         p_raw = self.w_hgb * p_hgb + self.w_lr * p_lr + self.w_km * p_km
@@ -437,12 +469,104 @@ class MLPOArrivalModel:
         return min(0.97, max(0.02, p_raw))
 
     def _predict_vec(self, x_row: np.ndarray, p_km: float) -> float:
-        if not self.metrics.available or self.hgb is None or self.logreg is None:
-            return p_km
-        X = x_row.reshape(1, -1)
-        p_hgb = float(self.hgb.predict_proba(X)[0, 1])
-        p_lr = float(self.logreg.predict_proba(X)[0, 1])
-        return self._combine(p_hgb, p_lr, p_km)
+        return float(self._predict_batch(x_row.reshape(1, -1), np.array([p_km], dtype=float))[0])
+
+    def prefetch_po_line_probs(self, pairs: list[tuple[str, str]]) -> None:
+        """Batch-evaluate and cache uncached (po_line_id, target_date) pairs in one vectorized pass."""
+        if not pairs:
+            return
+        with self._pred_lock:
+            missing = list({ck for ck in pairs if ck not in self._cache})
+        if not missing:
+            return
+
+        as_of_d = parse_date(self.as_of_date)
+        batch_keys: list[tuple[str, str]] = []
+        batch_etas: list[str] = []
+        batch_rows: list[list[float]] = []
+        batch_kms: list[float] = []
+        resolved: dict[tuple[str, str], tuple[float, str]] = {}
+
+        for po_line_id, target_date in missing:
+            ln = self.ds.po_lines_by_id.get(po_line_id)
+            if ln is None:
+                continue
+            po = self.ds.purchase_orders[ln.po_id]
+            is_app = bool(po.approved_at and po.approved_at[:10] < self.as_of_date)
+            app_date = po.approved_at[:10] if is_app and po.approved_at else None
+            _, eta_str = self.lt.estimate_open_po_prob(
+                vendor_id=po.vendor_id,
+                is_approved=is_app,
+                created_date=po.created_at[:10],
+                approved_date=app_date,
+                target_date=target_date,
+                promised_date=ln.promised_date,
+                naive_mode=False,
+            )
+            days_left = (parse_date(target_date) - as_of_d).days
+            if days_left <= 0:
+                resolved[(po_line_id, target_date)] = (0.0, eta_str)
+                continue
+            p_km = self._po_km_prob(po_line_id, target_date)
+            m = self.meta_by_pol.get(po_line_id)
+            if not self.metrics.available or m is None:
+                resolved[(po_line_id, target_date)] = (p_km, eta_str)
+                continue
+            row, _ = _build_row(m, as_of_d, days_left, self.snap_stats_at_t)
+            batch_keys.append((po_line_id, target_date))
+            batch_etas.append(eta_str)
+            batch_rows.append(row)
+            batch_kms.append(p_km)
+
+        if batch_rows:
+            X = np.asarray(batch_rows, dtype=float)
+            p_km_arr = np.asarray(batch_kms, dtype=float)
+            preds = self._predict_batch(X, p_km_arr)
+            for ck, eta_str, p_val in zip(batch_keys, batch_etas, preds):
+                resolved[ck] = (float(p_val), eta_str)
+
+        with self._pred_lock:
+            self._cache.update(resolved)
+
+    def estimate_po_line_prob_override(
+        self,
+        po_line_id: str,
+        target_date: str,
+        *,
+        force_approved: bool = False,
+    ) -> tuple[float, str]:
+        """Score a What-If mutated PO line strictly within the same v4 ML model (no v2 fallback)."""
+        if not force_approved:
+            return self.estimate_po_line_prob(po_line_id, target_date)
+        ln = self.ds.po_lines_by_id[po_line_id]
+        po = self.ds.purchase_orders[ln.po_id]
+        as_of_d = parse_date(self.as_of_date)
+        days_left = (parse_date(target_date) - as_of_d).days
+        _, eta_str = self.lt.estimate_open_po_prob(
+            vendor_id=po.vendor_id,
+            is_approved=True,
+            created_date=po.created_at[:10],
+            approved_date=self.as_of_date,
+            target_date=target_date,
+            promised_date=ln.promised_date,
+            naive_mode=False,
+        )
+        if days_left <= 0:
+            return (0.0, eta_str)
+        p_km = self.lt.estimate_km_prob(
+            vendor_id=po.vendor_id,
+            is_approved=True,
+            created_date=po.created_at[:10],
+            approved_date=self.as_of_date,
+            target_date=target_date,
+        )
+        m = self.meta_by_pol.get(po_line_id)
+        if not self.metrics.available or m is None:
+            return (p_km, eta_str)
+        m_mut = dict(m)
+        m_mut["approved_d"] = as_of_d - timedelta(days=1)
+        row, _ = _build_row(m_mut, as_of_d, days_left, self.snap_stats_at_t)
+        return (self._predict_vec(np.asarray(row, dtype=float), p_km), eta_str)
 
     def _po_km_prob(self, po_line_id: str, target_date: str) -> float:
         ln = self.ds.po_lines_by_id[po_line_id]
@@ -460,43 +584,16 @@ class MLPOArrivalModel:
     def estimate_po_line_prob(self, po_line_id: str, target_date: str) -> tuple[float, str]:
         """Predict calibrated P(clears >=90% QC <= target_date) and expected ETA string."""
         ck = (po_line_id, target_date)
-        if ck in self._cache:
-            return self._cache[ck]
-
-        ln = self.ds.po_lines_by_id[po_line_id]
-        po = self.ds.purchase_orders[ln.po_id]
-        as_of_d = parse_date(self.as_of_date)
-        days_left = (parse_date(target_date) - as_of_d).days
-
-        is_app = bool(po.approved_at and po.approved_at[:10] < self.as_of_date)
-        app_date = po.approved_at[:10] if is_app and po.approved_at else None
-        _, eta_str = self.lt.estimate_open_po_prob(
-            vendor_id=po.vendor_id,
-            is_approved=is_app,
-            created_date=po.created_at[:10],
-            approved_date=app_date,
-            target_date=target_date,
-            promised_date=ln.promised_date,
-            naive_mode=False,
-        )
-
-        if days_left <= 0:
-            self._cache[ck] = (0.0, eta_str)
-            return (0.0, eta_str)
-
-        p_km = self._po_km_prob(po_line_id, target_date)
-        m = self.meta_by_pol.get(po_line_id)
-        if not self.metrics.available or m is None:
-            self._cache[ck] = (p_km, eta_str)
-            return (p_km, eta_str)
-
-        row, _ = _build_row(m, as_of_d, days_left, self.snap_stats_at_t)
-        p_out = self._predict_vec(np.array(row, dtype=float), p_km)
-        self._cache[ck] = (p_out, eta_str)
-        return (p_out, eta_str)
+        with self._pred_lock:
+            cached = self._cache.get(ck)
+        if cached is not None:
+            return cached
+        self.prefetch_po_line_probs([ck])
+        with self._pred_lock:
+            return self._cache.get(ck, (0.0, target_date))
 
     def explain_po_line(self, po_line_id: str, target_date: str) -> tuple[float, list[FeatureDriver]]:
-        """Return predicted probability and top counterfactual drivers vs median baseline."""
+        """Return predicted probability and top counterfactual drivers vs median baseline (batched)."""
         as_of_d = parse_date(self.as_of_date)
         days_left = max(1, (parse_date(target_date) - as_of_d).days)
         p_final, _ = self.estimate_po_line_prob(po_line_id, target_date)
@@ -508,16 +605,20 @@ class MLPOArrivalModel:
         p_km = self._po_km_prob(po_line_id, target_date)
         row, disp = _build_row(m, as_of_d, days_left, self.snap_stats_at_t)
         vec = np.array(row, dtype=float)
-        p_full = self._predict_vec(vec, p_km)
+
+        feat_indices = [
+            idx for idx, fname in enumerate(FEATURE_NAMES) if fname not in ("horizon_days", "rem_ratio", "slack_vs_med")
+        ]
+        batch = np.repeat(vec.reshape(1, -1), len(feat_indices) + 1, axis=0)
+        for row_i, f_idx in enumerate(feat_indices, start=1):
+            batch[row_i, f_idx] = self.medians[f_idx]
+        preds = self._predict_batch(batch, np.full(len(batch), p_km, dtype=float))
+        p_full = float(preds[0])
 
         drivers: list[FeatureDriver] = []
-        for idx, fname in enumerate(FEATURE_NAMES):
-            if fname in ("horizon_days", "rem_ratio", "slack_vs_med"):
-                continue
-            perturbed = vec.copy()
-            perturbed[idx] = self.medians[idx]
-            p_base = self._predict_vec(perturbed, p_km)
-            diff_pp = round((p_full - p_base) * 100.0, 1)
+        for row_i, f_idx in enumerate(feat_indices, start=1):
+            fname = FEATURE_NAMES[f_idx]
+            diff_pp = round((p_full - float(preds[row_i])) * 100.0, 1)
             if abs(diff_pp) >= 0.5:
                 drivers.append(
                     FeatureDriver(
@@ -532,10 +633,14 @@ class MLPOArrivalModel:
 
 
 _MODEL_CACHE: dict[tuple[int, str], MLPOArrivalModel] = {}
+_CACHE_LOCK = threading.Lock()
+_KEY_LOCKS: dict[tuple[int, str], threading.Lock] = {}
 
 
 def clear_ml_cache() -> None:
-    _MODEL_CACHE.clear()
+    with _CACHE_LOCK:
+        _MODEL_CACHE.clear()
+        _KEY_LOCKS.clear()
 
 
 def _optimize_simplex_weights(
@@ -586,10 +691,33 @@ def fit_ml_arrival_model(
     as_of_date: str,
     lt: LeadTimeModel | None = None,
 ) -> MLPOArrivalModel:
-    """Fit leak-free v4 calibrated survival ensemble trained strictly on outcomes closing < `as_of_date`."""
+    """Fit leak-free v4 calibrated survival ensemble trained strictly on outcomes closing < `as_of_date`.
+    Uses per-key single-flight locking to prevent concurrent training stampedes.
+    """
     ck = (id(ds), as_of_date)
-    if ck in _MODEL_CACHE:
-        return _MODEL_CACHE[ck]
+    with _CACHE_LOCK:
+        cached = _MODEL_CACHE.get(ck)
+        if cached is not None:
+            return cached
+        key_lock = _KEY_LOCKS.setdefault(ck, threading.Lock())
+
+    with key_lock:
+        with _CACHE_LOCK:
+            cached = _MODEL_CACHE.get(ck)
+            if cached is not None:
+                return cached
+        model = _fit_ml_arrival_model_uncached(ds, as_of_date, lt)
+        with _CACHE_LOCK:
+            _MODEL_CACHE[ck] = model
+        return model
+
+
+def _fit_ml_arrival_model_uncached(
+    ds: FactoryDataset,
+    as_of_date: str,
+    lt: LeadTimeModel | None = None,
+) -> MLPOArrivalModel:
+    ck = (id(ds), as_of_date)
 
     lt_model = lt or fit_lead_time_model(ds, as_of_date)
     as_of_d = parse_date(as_of_date)
@@ -597,7 +725,7 @@ def fit_ml_arrival_model(
     meta_by_pol = {m["po_line_id"]: m for m in pol_meta}
     snap_stats_at_t = _compute_snap_stats(pol_meta, ds, as_of_d)
 
-    # Dense 4-day rolling snapshot panel strictly closing < as_of_d
+    warnings.filterwarnings("ignore", category=FutureWarning, module=r"sklearn\.linear_model")
     start_snap = date(2026, 7, 27)
     horizons = [5, 10, 14, 21, 30]
     X_rows: list[list[float]] = []

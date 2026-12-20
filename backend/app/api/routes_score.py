@@ -395,7 +395,13 @@ def get_po_supplier_detail(
                     "qty_rejected": qc_known.qty_rejected if qc_known else 0.0,
                 }
             )
-        ml_prob, ml_drivers = ml_model.explain_po_line(ln.po_line_id, eff_target_date)
+        is_closed_line = (pass_qty >= 0.99 * ln.qty) or (
+            pass_qty >= 0.90 * ln.qty and all(r["qc_status"] == "Checked" for r in recs_out) and rej_qty <= 1e-6
+        )
+        if is_closed_line:
+            ml_prob, ml_drivers = 1.0, []
+        else:
+            ml_prob, ml_drivers = ml_model.explain_po_line(ln.po_line_id, eff_target_date)
         lines_out.append(
             {
                 "po_line_id": ln.po_line_id,
@@ -435,6 +441,7 @@ def get_po_supplier_detail(
             "historical_yield_pct": round(lt.vendor_yield_rate.get(po.vendor_id, lt.global_yield_rate) * 100.0, 2),
             "drift_status": drift_info.status if drift_info else "Stable",
             "drift_delta_days": drift_info.lead_time_delta_days if drift_info else 0.0,
+            "drift_rej_delta_pp": drift_info.rej_delta_pp if drift_info else 0.0,
         },
         "lines": lines_out,
     }
@@ -524,11 +531,11 @@ def get_what_if_options(
         }
         for l in res.lines
         if l.at_risk_qty > 0.5
-    ][:30]
+    ]
 
     return {
-        "open_po_lines": list(open_pos.values())[:50],
-        "draft_pos": list(draft_pos.values())[:40],
+        "open_po_lines": list(open_pos.values()),
+        "draft_pos": list(draft_pos.values()),
         "pending_boms": [{"fg_code": k, "fg_name": v} for k, v in sorted(pending_boms.items())],
         "defer_candidates": defer_candidates,
     }

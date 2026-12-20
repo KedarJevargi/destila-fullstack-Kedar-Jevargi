@@ -270,6 +270,7 @@ export interface PODetailResponse {
     historical_yield_pct: number;
     drift_status?: string;
     drift_delta_days?: number;
+    drift_rej_delta_pp?: number;
   };
   lines: {
     po_line_id: string;

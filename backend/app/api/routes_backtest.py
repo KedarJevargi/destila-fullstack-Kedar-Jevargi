@@ -4,8 +4,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, Query
 
-from app.api.deps import get_dataset
-from app.engine.backtest import run_backtest
+from app.api.deps import get_backtest_result, get_dataset
 from app.engine.dataset import FactoryDataset
 from app.schemas.api import BacktestOrderComparisonSchema, BacktestResponse
 
@@ -19,7 +18,7 @@ def get_backtest(
     actual_cutoff_date: str | None = Query(None),
     ds: FactoryDataset = Depends(get_dataset),
 ):
-    report = run_backtest(
+    report = get_backtest_result(
         ds,
         as_of_date=as_of_date,
         month=month,

@@ -218,7 +218,7 @@ def score_month(
     reconcile_missing_snapshots: bool = True,
     naive_mode: bool = False,
     use_ml: bool = True,
-    gamma: float = 0.35,
+    gamma: float | None = None,
     overrides: WhatIfOverrides | None = None,
     precomputed_state: PointInTimeState | None = None,
     precomputed_lt: LeadTimeModel | None = None,
@@ -270,6 +270,31 @@ def score_month(
             item[1].so_id,
             item[1].fg_code,
         )
+    )
+
+    # Batch-prefetch ML probabilities for all open PO lines & target cutoffs in one vectorized pass
+    if ml_model is not None and ml_model.metrics.available:
+        prefetch_pairs: list[tuple[str, str]] = []
+        cutoffs_seen: set[str] = set()
+        for eff_d, _pl in effective_lines:
+            c_str = eff_d if horizon == "on_planned_date" else _month_end(eff_d[:7])
+            cutoffs_seen.add(c_str)
+        for pol_items in po_pool.values():
+            for item in pol_items:
+                exp_d = item["expedite_days"]
+                lid = item["po_line_id"]
+                for c_str in cutoffs_seen:
+                    if exp_d > 0:
+                        t_str = (parse_date(c_str) + timedelta(days=exp_d)).isoformat()
+                        prefetch_pairs.append((lid, t_str))
+                    else:
+                        prefetch_pairs.append((lid, c_str))
+        ml_model.prefetch_po_line_probs(prefetch_pairs)
+
+    eff_gamma_base = (
+        (0.35 if (ml_model is not None and ml_model.metrics.available) else 0.22)
+        if gamma is None
+        else gamma
     )
 
     # Track remaining pre-as_of_date built quantities per (so_id, fg_code, month)
@@ -453,17 +478,12 @@ def score_month(
 
                         # Adjust target date by any What-If expedite days
                         eff_target_d = cutoff_d + timedelta(days=item["expedite_days"])
-                        was_mutated = bool(
-                            overrides
-                            and (
-                                item["po_id"] in overrides.approve_po_ids
-                                or item["expedite_days"] > 0
-                            )
-                        )
-                        if ml_model is not None and ml_model.metrics.available and not was_mutated:
-                            p_po, est_eta = ml_model.estimate_po_line_prob(
+                        force_app = bool(overrides and item["po_id"] in overrides.approve_po_ids)
+                        if ml_model is not None and ml_model.metrics.available:
+                            p_po, est_eta = ml_model.estimate_po_line_prob_override(
                                 item["po_line_id"],
                                 eff_target_d.isoformat(),
+                                force_approved=force_app,
                             )
                         else:
                             p_po, est_eta = lt.estimate_open_po_prob(
@@ -592,7 +612,7 @@ def score_month(
 
                 min_idx = min(range(len(marginal_covs)), key=lambda i: marginal_covs[i])
                 min_m = marginal_covs[min_idx]
-                eff_gamma = 0.0 if naive_mode else gamma
+                eff_gamma = 0.0 if naive_mode else eff_gamma_base
                 if eff_gamma > 0 and min_m > 0:
                     coupling = 1.0
                     for i, m_r in enumerate(marginal_covs):

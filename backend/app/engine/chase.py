@@ -236,6 +236,7 @@ def build_chase_list(
                     "vendor_name": d.primary_vendor_name,
                     "earliest_build_date": line.build_date,
                     "affected_lines": set(),
+                    "affected_fgs": set(),
                     "shortfall_rm": 0.0,
                     "exposed_units": 0.0,
                     "exposed_value": 0.0,
@@ -243,6 +244,7 @@ def build_chase_list(
                 }
             g = grouped[key]
             g["affected_lines"].add(line.plan_line_id)
+            g["affected_fgs"].add(line.fg_code)
             g["shortfall_rm"] += d.expected_gap
             g["exposed_units"] += line.at_risk_qty * (1.0 - d.expected_cov)
             g["exposed_value"] += line.value_at_risk * (1.0 - d.expected_cov)
@@ -255,9 +257,10 @@ def build_chase_list(
     )
 
     # Precompute ML model once if needed for simulations
+    is_ml_mode = res.model_mode.startswith("ml_")
     ml_model = (
         fit_ml_arrival_model(ds, res.as_of_date, res.lead_time_model)
-        if res.model_mode == "ml_v3"
+        if is_ml_mode
         else None
     )
 
@@ -266,6 +269,11 @@ def build_chase_list(
         unlock_u = 0.0
         unlock_v = 0.0
         preset = g["preset"]
+        detail_str = g["detail"]
+        if g["action_type"] == "raise_po":
+            fgs = sorted(g.get("affected_fgs", {g["fg_code"]}))
+            fg_label = fgs[0] if len(fgs) == 1 else f"{len(fgs)} FGs ({', '.join(fgs[:3])})"
+            detail_str = f"No open PO covers {g['shortfall_rm']:.0f} pcs shortfall for {fg_label}."
         if idx < compute_exact_unlock_top_n and preset:
             ov = WhatIfOverrides(
                 mark_po_arrived=set(preset.get("mark_po_arrived", [])),
@@ -284,7 +292,7 @@ def build_chase_list(
                 include_cancelled=res.include_cancelled,
                 reconcile_missing_snapshots=res.reconcile_missing_snapshots,
                 naive_mode=(res.model_mode == "naive_v1"),
-                use_ml=(res.model_mode == "ml_v3"),
+                use_ml=is_ml_mode,
                 overrides=ov,
                 precomputed_state=res.pit_state,
                 precomputed_lt=res.lead_time_model,
@@ -304,7 +312,7 @@ def build_chase_list(
                 action_id=f"{g['action_type']}::{g['target_id']}",
                 action_type=g["action_type"],
                 title=g["title"],
-                detail=g["detail"],
+                detail=detail_str,
                 owner_name=g["owner_name"],
                 owner_role=g["owner_role"],
                 stage=g["stage"],
@@ -358,9 +366,10 @@ def build_chase_bundles(
     ]
     candidates.sort(key=lambda kv: -sum(a.exposed_value_inr for a in kv[1]))
 
+    is_ml_mode = res.model_mode.startswith("ml_")
     ml_model = (
         fit_ml_arrival_model(ds, res.as_of_date, res.lead_time_model)
-        if res.model_mode == "ml_v3"
+        if is_ml_mode
         else None
     )
 
@@ -395,7 +404,7 @@ def build_chase_bundles(
             include_cancelled=res.include_cancelled,
             reconcile_missing_snapshots=res.reconcile_missing_snapshots,
             naive_mode=(res.model_mode == "naive_v1"),
-            use_ml=(res.model_mode == "ml_v3"),
+            use_ml=is_ml_mode,
             overrides=ov,
             precomputed_state=res.pit_state,
             precomputed_lt=res.lead_time_model,

@@ -42,13 +42,13 @@ def detect_vendor_drift(ds: FactoryDataset, as_of_date: str) -> list[VendorDrift
             continue
         vid = po.vendor_id
         for ln in ds.po_lines_by_po.get(po.po_id, []):
-            rec_sum = 0.0
+            pass_sum = 0.0
             for rc in ds.receipts_by_pol.get(ln.po_line_id, []):
                 if rc.grn_date >= as_of_date:
                     continue
-                rec_sum += rc.qty
                 qc = ds.qc_by_receipt.get(rc.receipt_id)
                 if qc and qc.checked_at[:10] < as_of_date:
+                    pass_sum += qc.qty_passed
                     bucket_qc = rec_qc[vid] if rc.grn_date >= recent_start else base_qc[vid]
                     bucket_qc[0] += qc.qty_passed
                     bucket_qc[1] += qc.qty_rejected
@@ -60,7 +60,7 @@ def detect_vendor_drift(ds: FactoryDataset, as_of_date: str) -> list[VendorDrift
                             rec_cycles[vid].append(cyc)
                         else:
                             base_cycles[vid].append(cyc)
-            if rec_sum < 0.95 * ln.qty:
+            if pass_sum < 0.90 * ln.qty:
                 open_pos_by_v[vid].add(po.po_id)
 
     alerts: list[VendorDriftAlert] = []
