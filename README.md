@@ -59,4 +59,3 @@ Covers zero-leakage point-in-time cutoffs (`2026-11-01`), snapshot + QC-ledger r
 - `backend/app/engine/` — Point-in-time state builder, empirical lead-time model, FIFO kit allocator/scorer, chase ranker, What-If simulator, back-test runner, and Value Chain Inbox enricher
 - `backend/app/api/` — FastAPI routers & Pydantic v2 schemas
 - `frontend/src/` — React + TypeScript UI (7 screens + PO/Supplier dossier drawer)
-- `docs/` — Parameter rationale (`01_PARAMETERS.md`), data quality findings (`02_DATA_NOTES.md`), back-test analysis (`03_BACKTEST.md`), and AI usage log (`04_AI_USAGE.md`)
